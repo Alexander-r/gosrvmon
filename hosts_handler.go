@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io/ioutil"
+	"io"
 	"net/http"
 )
 
@@ -15,7 +15,7 @@ func AddHost(newHost string) error {
 	}
 	var err error
 	err = MonData.CheckHostExists(newHost)
-	if err != ErrNoHostInDB {
+	if !errors.Is(err, ErrNoHostInDB) {
 		if err == nil {
 			return ErrHostInDB
 		}
@@ -139,7 +139,7 @@ func JsonHostsHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		body, err := ioutil.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
@@ -172,7 +172,7 @@ func JsonHostsHandler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		body, err := ioutil.ReadAll(r.Body)
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return

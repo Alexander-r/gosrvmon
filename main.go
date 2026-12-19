@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net"
@@ -272,7 +273,7 @@ func main() {
 	go func() {
 		e := server.ListenAndServe()
 		if e != nil {
-			if e != http.ErrServerClosed {
+			if !errors.Is(e, http.ErrServerClosed) {
 				log.Printf("[ERROR] %v", e)
 			}
 			doProcess = false

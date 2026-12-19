@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log"
 	"sync"
 	"time"
@@ -24,7 +25,7 @@ var CheckStatesMux sync.RWMutex
 func checkStateChange(host string, rtt int64, checkTime time.Time, up bool) {
 	checkParams, err := MonData.GetHostStateChangeParams(host)
 	if err != nil {
-		if err != ErrNoHostInDB {
+		if !errors.Is(err, ErrNoHostInDB) {
 			log.Printf("[ERROR] %v", err)
 		}
 		return

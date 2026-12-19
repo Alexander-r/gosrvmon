@@ -2,9 +2,11 @@ package main
 
 import (
 	"database/sql"
-	_ "modernc.org/ql/driver"
+	"errors"
 	"os"
 	"time"
+
+	_ "modernc.org/ql/driver"
 )
 
 type MonDBQL struct {
@@ -397,7 +399,7 @@ func (d *MonDBQL) GetHostStateChangeParams(host string) (p StateChangeParams, er
 	err = row.Scan(&p.ChangeThreshold, &p.Action)
 	p.Host = host
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNoHostInDB
 		}
 		return p, err

@@ -2,9 +2,11 @@ package main
 
 import (
 	"database/sql"
-	_ "github.com/lib/pq"
+	"errors"
 	"strings"
 	"time"
+
+	_ "github.com/lib/pq"
 )
 
 type MonDBPQ struct {
@@ -415,7 +417,7 @@ func (d *MonDBPQ) GetHostStateChangeParams(host string) (p StateChangeParams, er
 	err = row.Scan(&p.ChangeThreshold, &p.Action)
 	p.Host = host
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNoHostInDB
 		}
 		return p, err

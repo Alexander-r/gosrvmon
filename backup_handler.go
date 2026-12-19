@@ -2,7 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"io/ioutil"
+	"errors"
+	"io"
 	"net/http"
 	"time"
 )
@@ -13,9 +14,9 @@ type BackupData struct {
 	Checks        map[string][]ChecksData `json:"checks,omitempty"`
 }
 
-//Go max time.Time
-//var maxTime time.Time = time.Unix(1<<63-62135596801, 999999999)
-//PostgreSQL max timestamp value
+// Go max time.Time
+// var maxTime time.Time = time.Unix(1<<63-62135596801, 999999999)
+// PostgreSQL max timestamp value
 var minTime time.Time = time.Unix(0, 0)
 var maxTime time.Time = time.Unix(866459203200, 0)
 
@@ -72,7 +73,7 @@ func JsonBackupHandler(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
 		var body []byte
-		body, err = ioutil.ReadAll(r.Body)
+		body, err = io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
@@ -85,7 +86,7 @@ func JsonBackupHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, h := range buData.Hosts {
 			err = AddHost(h)
-			if err != nil && err != ErrHostInDB {
+			if err != nil && !errors.Is(err, ErrHostInDB) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
@@ -165,7 +166,7 @@ func JsonBackupFullHandler(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodPost || r.Method == http.MethodPut {
 		var body []byte
-		body, err = ioutil.ReadAll(r.Body)
+		body, err = io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
@@ -178,7 +179,7 @@ func JsonBackupFullHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, h := range buData.Hosts {
 			err = AddHost(h)
-			if err != nil && err != ErrHostInDB {
+			if err != nil && !errors.Is(err, ErrHostInDB) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}

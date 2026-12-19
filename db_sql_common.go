@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -86,7 +87,7 @@ func CheckHostExistsCommon(db *sql.DB, newHost string) error {
 	var tmpHost string
 	err = row.Scan(&tmpHost)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			err = ErrNoHostInDB
 		}
 		return err

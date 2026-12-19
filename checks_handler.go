@@ -3,7 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"io/ioutil"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -57,7 +57,7 @@ func GetChecksRequest(w http.ResponseWriter, r *http.Request) (chkReq ChecksRequ
 
 	case http.MethodPost:
 		var body []byte
-		body, err = ioutil.ReadAll(r.Body)
+		body, err = io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "Bad request", http.StatusBadRequest)
 			return
