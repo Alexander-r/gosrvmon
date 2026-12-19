@@ -1,11 +1,15 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -28,9 +32,12 @@ func PrepareEventAction(host string, rtt int64, checkTime time.Time, up bool, ac
 	return action
 }
 
+// ErrNotificationNotSent means that the request never reached the server, so it can be sent again without notifying twice.
+var ErrNotificationNotSent = errors.New("notification not sent")
+
+// The action URL may contain access tokens, so neither the log nor the returned errors should include it. Only the domain is logged.
 func EventHTTPNotify(host string, rtt int64, checkTime time.Time, up bool, action string) error {
 	action = PrepareEventAction(host, rtt, checkTime, up, action)
-	fmt.Println(action)
 
 	client := &http.Client{
 		Timeout: time.Duration(30) * time.Second,
@@ -43,22 +50,35 @@ func EventHTTPNotify(host string, rtt int64, checkTime time.Time, up bool, actio
 	var req *http.Request
 	req, err = http.NewRequest("GET", action, nil)
 	if err != nil {
-		return err
+		return errors.New("notification action is not a valid URL")
 	}
-	req = req.WithContext(ctx)
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
+	log.Printf("Sending notification to %s", req.URL.Host)
 
 	var resp *http.Response
 	resp, err = client.Do(req)
-
-	if resp != nil {
-		err = resp.Body.Close()
-		if err != nil {
-			return err
+	if err != nil {
+		//url.Error includes the full URL in its message
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
 		}
+		if !connected.Load() {
+			return fmt.Errorf("%w to %s: %w", ErrNotificationNotSent, req.URL.Host, err)
+		}
+		return fmt.Errorf("notification to %s failed: %w", req.URL.Host, err)
+	}
+
+	err = resp.Body.Close()
+	if err != nil {
+		return err
 	}
 
 	if !(resp.StatusCode >= 200 && resp.StatusCode <= 399) {
-		return fmt.Errorf("Response status: %v", resp.StatusCode)
+		return fmt.Errorf("notification to %s failed: response status: %v", req.URL.Host, resp.StatusCode)
 	}
 
 	return nil

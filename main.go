@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -38,7 +39,8 @@ var (
 
 var wg sync.WaitGroup
 
-var doProcess bool = true
+var doProcess atomic.Bool
+var serverFailed atomic.Bool
 
 var hostnameRegex = regexp.MustCompile(`^[[:alnum:]][[:alnum:]\-]{0,61}[[:alnum:]]|[[:alpha:]]$`)
 
@@ -122,7 +124,7 @@ func doCheck(host string, checkTime time.Time) {
 }
 
 func checkTick(t time.Time) {
-	if !doProcess {
+	if !doProcess.Load() {
 		return
 	}
 	hosts, err := MonData.GetHostsList()
@@ -151,7 +153,7 @@ func doSingleCheck(host string) (bool, time.Duration, error) {
 	case checkTcp:
 		rtt, up, err = TcpCheck(host)
 	default:
-		log.Println("[ERROR] Unknown checkType")
+		err = errors.New("Host not acceptable")
 	}
 
 	rttDuration := time.Duration(rtt)
@@ -174,6 +176,11 @@ func Wait(duration time.Duration) {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+// run returns the process exit code. It is separate from main because os.Exit does not run deferred calls.
+func run() int {
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	flag.Parse()
 
@@ -184,46 +191,48 @@ func main() {
 	err = loadConfiguration()
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
-		return
+		return 1
 	}
 	ChecksTZ, err = time.LoadLocation(Config.Chart.TimeZone)
 	if err != nil {
-		log.Println("[WARNING] unknown time zone name")
+		log.Println("[WARNING] unknown time zone name, using Local")
 		ChecksTZ, err = time.LoadLocation("Local")
 		if err != nil || ChecksTZ == nil {
 			log.Printf("[ERROR] %v", err)
-			return
+			return 1
 		}
-		return
 	}
 
 	if len(*checkHost) > 0 {
 		var up bool
 		var rtt time.Duration
 		up, rtt, err = doSingleCheck(*checkHost)
-		if err == nil {
-			log.Printf("Up: %v, rtt: %v", up, rtt)
-		} else {
+		if err != nil {
 			log.Printf("[ERROR] %v", err)
+			return 1
 		}
-		return
+		log.Printf("Up: %v, rtt: %v", up, rtt)
+		if !up {
+			return 1
+		}
+		return 0
 	}
 
 	switch Config.DB.Type {
 	case "bolt":
 		MonData = &MonDBBolt{}
-	case "pq":
-		MonData = &MonDBPQ{}
+	case "postgres", "sqlite":
+		MonData = &MonDBSQL{}
 	case "ql":
 		MonData = &MonDBQL{}
 	default:
-		MonData = &MonDBBolt{}
+		MonData = &MonDBSQL{}
 	}
 
 	err = MonData.Open(Config)
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
-		return
+		return 1
 	}
 	defer MonData.Close()
 
@@ -231,9 +240,9 @@ func main() {
 		err = MonData.Init()
 		if err != nil {
 			log.Printf("[ERROR] %v", err)
-			return
+			return 1
 		}
-		return
+		return 0
 	}
 
 	http.HandleFunc(IndexTemplateHandlerRootEndpoint, IndexTemplateHandler)
@@ -270,13 +279,17 @@ func main() {
 		ReadTimeout:  time.Duration(Config.Listen.ReadTimeout) * time.Second,
 		WriteTimeout: time.Duration(Config.Listen.WriteTimeout) * time.Second,
 	}
+	doProcess.Store(true)
 	go func() {
 		e := server.ListenAndServe()
 		if e != nil {
 			if !errors.Is(e, http.ErrServerClosed) {
 				log.Printf("[ERROR] %v", e)
+				serverFailed.Store(true)
 			}
-			doProcess = false
+			doProcess.Store(false)
+			//Do not wait for the next check to exit
+			ctxCancel()
 		}
 	}()
 
@@ -284,7 +297,7 @@ func main() {
 	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-signalChannel
-		doProcess = false
+		doProcess.Store(false)
 		close(shutdownChan)
 		ctxCancel()
 		wg.Wait()
@@ -296,7 +309,7 @@ func main() {
 
 	dt := time.Duration(Config.Checks.Interval) * time.Second
 	retentiont := time.Duration(-Config.Checks.Retention) * time.Second
-	for doProcess {
+	for doProcess.Load() {
 		t := time.Now()
 		if Config.Checks.Retention != 0 {
 			go func() {
@@ -313,4 +326,9 @@ func main() {
 			go checkTick(n.UTC())
 		}
 	}
+
+	if serverFailed.Load() {
+		return 1
+	}
+	return 0
 }

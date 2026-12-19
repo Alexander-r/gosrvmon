@@ -54,6 +54,15 @@ func checkStateChange(host string, rtt int64, checkTime time.Time, up bool) {
 			if err != nil {
 				log.Printf("[ERROR] %v", err)
 			}
+			if errors.Is(err, ErrNotificationNotSent) {
+				//Restore the previous state so that the next check retries the notification.
+				//Skip if the state was changed by another check while the request was in progress.
+				CheckStatesMux.Lock()
+				if CheckStates[host].State == up {
+					CheckStates[host] = StateChangeData{checkTime, checkState.State, newCount}
+				}
+				CheckStatesMux.Unlock()
+			}
 		} else {
 			CheckStatesMux.Lock()
 			CheckStates[host] = StateChangeData{checkTime, checkState.State, newCount}

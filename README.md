@@ -47,10 +47,10 @@ Any value can be omitted from configuration. Default value will be used in it's 
 
 Without specifying Database parameter Gosrvmon will store everything in RAM and all data will be lost on restart. This mode is designed for testing purposes.
 
-For persistent storage Gosrvmon requires a database. It can use PostgreSQL or an embedded database (Bolt DB or ql) which will write the data to a single file.
+For persistent storage Gosrvmon requires a database. It can use PostgreSQL or an embedded database (SQLite, Bolt DB or ql) which will write the data to a single file.
 PostgreSQL provides good performance and more flexible data access and management.
-Bolt DB is recommended if you don't want to use external database.
-ql is used for in memory storage. It can also be used for persistent storage but will provide worse performance on large amounts of data.
+SQLite is recommended if you don't want to use external database.
+ql can also be used for persistent or in-memory storage but will provide worse performance on large amounts of data.
 
 On 32 bit systems embedded database may be limited to 2Gb storage depending on how much virtual memory can be addressed by mmap. You can limit the data stored using retention settings or use PostgreSQL or an external database if you require more storage.
 
@@ -79,12 +79,12 @@ For HTTP checks host is considered available only if 2XX or 3XX response code wa
 ## Configuration
 
 ### DB
- * `Type` - can be `"pg"` or `"pq"` for PostgreSQL, `"bolt"` for Bolt, `"ql"` for ql embedded database. Default value is `"bolt"`.
+ * `Type` - can be `"postgres"` (`"pg"` and `"pq"` are also accepted) for PostgreSQL, `"sqlite"` for SQLite, `"bolt"` for Bolt, `"ql"` for ql embedded database. Default value is `"sqlite"`.
  * `Host` - host for PostgreSQL connection.
  * `Port` - port for PostgreSQL connection.
  * `User` - user name for PostgreSQL connection.
  * `Password` - password for PostgreSQL connection.
- * `Database` - database name for PostgreSQL connection or path to database file for Bolt or ql embedded database. If left blank `""` then in-memory database will be used.
+ * `Database` - database name for PostgreSQL connection or path to database file for SQLite, Bolt or ql embedded database. If left blank `""` then in-memory database will be used. It is SQLite for any `Type` except `"ql"`.
  
 ### Listen
  * `Address` - address on which the embedded web server should listen. Can be left blank `""` for listening an all available interfaces.
@@ -102,7 +102,7 @@ For better authentication control it is advised to set up a reverse proxy web se
 ### Checks
  * `Timeout` - timeout after which the host is considered to be offline (in seconds). Default value is `10`.
  * `Interval` - how often the checks should be performed (in seconds). Default value is `60`.
- * `PingRetryCount` - number of ping attempts for ICMP check. Default value is `4`.
+ * `PingRetryCount` - number of ping attempts for ICMP check. Default value is `1`.
  * `HTTPMethod` - which http method to use in requests. Can be `"GET"` for standard GET requests of `"HEAD"` for requesting only page headers. Default value is `"GET"`.
  * `PerformChecks` - if enabled periodic checks will be performed. When disabled the application will not perform any checks and will only serve historic data or display data aggregated from other instances. Default value is `true`.
  * `UseRemoteChecks` - if enabled application will request additional checks data from remote servers. If multiple servers monitor the same host then in the resulting chart the host will be considered online if at least one server was able to connect to it. If multiple servers were able to connect to the host then the lowest latency will be displayed. Default value is `false`.

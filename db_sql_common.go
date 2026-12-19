@@ -95,13 +95,13 @@ func CheckHostExistsCommon(db *sql.DB, newHost string) error {
 	return nil
 }
 
-func DeleteOldChecksCommon(db *sql.DB, beforeTime time.Time) error {
+func DeleteOldChecksCommon(db *sql.DB, query string, beforeTime time.Time) error {
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	var stmt *sql.Stmt
-	stmt, err = tx.Prepare("DELETE FROM checks WHERE check_time < $1;")
+	stmt, err = tx.Prepare(query)
 	if err != nil {
 		e := tx.Rollback()
 		if e != nil {
@@ -110,7 +110,7 @@ func DeleteOldChecksCommon(db *sql.DB, beforeTime time.Time) error {
 		return err
 	}
 
-	_, err = stmt.Exec(beforeTime)
+	_, err = stmt.Exec(beforeTime.UTC())
 	if err != nil {
 		stmt.Close()
 		e := tx.Rollback()

@@ -96,14 +96,18 @@ func loadConfiguration() error {
 	if Config.Chart.MaxRttScale <= 0 {
 		Config.Chart.MaxRttScale = 200
 	}
-	if Config.DB.Type == "pg" {
-		Config.DB.Type = "pq"
+	if Config.DB.Type == "pg" || Config.DB.Type == "pq" || Config.DB.Type == "postgresql" {
+		Config.DB.Type = "postgres"
+	}
+	if Config.DB.Type == "" || Config.DB.Type == "sqlite3" {
+		Config.DB.Type = "sqlite"
 	}
 	if Config.DB.Type == "bbolt" {
 		Config.DB.Type = "bolt"
 	}
-	if Config.DB.Database == "" {
-		Config.DB.Type = "ql"
+	//Without database path data is stored in memory. Only SQLite and ql support this.
+	if Config.DB.Database == "" && Config.DB.Type != "ql" {
+		Config.DB.Type = "sqlite"
 	}
 	if Config.Chart.TimeZone == "" {
 		Config.Chart.TimeZone = "UTC"

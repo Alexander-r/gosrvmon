@@ -6,56 +6,120 @@ import (
 	"strings"
 	"time"
 
-	_ "github.com/lib/pq"
+	_ "github.com/jackc/pgx/v5/stdlib"
+	_ "modernc.org/sqlite"
 )
 
-type MonDBPQ struct {
-	db *sql.DB
+const (
+	DBTypeUnknown uint8 = iota
+	DBTypePostgres
+	DBTypeSQLite
+)
+
+// Connection parameters for SQLite:
+//   - times are stored as unix seconds in UTC and converted back to time.Time for TIMESTAMP columns;
+//   - database file can be opened by another program at the same time, so wait for it (busy timeout,
+//     immediate transactions) and do not block it when it only reads (WAL).
+const sqliteParams = "_time_integer_format=unix&_inttotime=1" +
+	"&_busy_timeout=30000&_txlock=immediate&_journal_mode=WAL&_synchronous=NORMAL&_foreign_keys=1"
+
+// Without shared cache every connection would have its own empty in-memory database.
+const sqliteMemory = "file:gosrvmon?mode=memory&cache=shared"
+
+// Checks for all hosts are saved at the same time. Without a limit every one of them opens its own connection
+// and with many hosts PostgreSQL would refuse some of them (max_connections is 100 by default).
+const postgresMaxOpenConns = 20
+
+// SQLite has only one writer at a time, so more connections only add the cost of opening them and waiting for locks.
+const sqliteMaxOpenConns = 1
+
+type MonDBSQL struct {
+	db     *sql.DB
+	dbType uint8
 }
 
-func (d *MonDBPQ) Open(cfg Configuration) error {
+// postgresConnStr quotes the values, as a password can contain spaces, quotes and backslashes.
+// Empty values are skipped to use the defaults.
+func postgresConnStr(cfg Configuration) string {
+	var connStr strings.Builder
+	escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+	add := func(key string, value string) {
+		if value == "" {
+			return
+		}
+		connStr.WriteString(key)
+		connStr.WriteString("='")
+		connStr.WriteString(escape.Replace(value))
+		connStr.WriteString("' ")
+	}
+	add("host", cfg.DB.Host)
+	add("port", cfg.DB.Port)
+	add("dbname", cfg.DB.Database)
+	add("user", cfg.DB.User)
+	add("password", cfg.DB.Password)
+	connStr.WriteString("application_name=gosrvmon sslmode=disable TimeZone=utc connect_timeout=120")
+
+	return connStr.String()
+}
+
+func sqliteConnStr(cfg Configuration) string {
+	database := cfg.DB.Database
+	if database == "" || database == ":memory:" {
+		database = sqliteMemory
+	}
+	if strings.Contains(database, "?") {
+		return database + "&" + sqliteParams
+	}
+	return database + "?" + sqliteParams
+}
+
+func (d *MonDBSQL) Open(cfg Configuration) error {
 	var err error
 
-	var connStr strings.Builder
-
-	connStr.WriteString("host=")
-	connStr.WriteString(cfg.DB.Host)
-	connStr.WriteString(" port=")
-	connStr.WriteString(cfg.DB.Port)
-	connStr.WriteString(" dbname=")
-	connStr.WriteString(cfg.DB.Database)
-	connStr.WriteString(" user=")
-	connStr.WriteString(cfg.DB.User)
-	connStr.WriteString(" password=")
-	connStr.WriteString(cfg.DB.Password)
-	connStr.WriteString(" sslmode=disable TimeZone=utc connect_timeout=120")
-
-	d.db, err = sql.Open("postgres", connStr.String())
+	if cfg.DB.Type == "postgres" {
+		d.db, err = sql.Open("pgx", postgresConnStr(cfg))
+		d.dbType = DBTypePostgres
+	} else {
+		d.db, err = sql.Open("sqlite", sqliteConnStr(cfg))
+		d.dbType = DBTypeSQLite
+	}
 
 	if err != nil {
 		return err
+	}
+
+	if d.dbType == DBTypeSQLite {
+		d.db.SetMaxOpenConns(sqliteMaxOpenConns)
+	} else {
+		d.db.SetMaxOpenConns(postgresMaxOpenConns)
 	}
 
 	if err = d.db.Ping(); err != nil {
 		return err
 	}
 
+	if d.dbType == DBTypeSQLite {
+		return d.Init()
+	}
+
 	return nil
 }
 
-func (d *MonDBPQ) Close() error {
+func (d *MonDBSQL) Close() error {
 	err := d.db.Close()
 	return err
 }
 
-func (d *MonDBPQ) Init() error {
+func (d *MonDBSQL) Init() error {
 	tx, err := d.db.Begin()
 
 	if err != nil {
 		return err
 	}
 
-	_, err = tx.Exec(`
+	if d.dbType == DBTypePostgres {
+		_, err = tx.Exec(`
 CREATE TABLE public.hosts
 (
   id SERIAL NOT NULL,
@@ -97,6 +161,32 @@ CREATE INDEX notifications_params_host_idx
   USING brin
   (host);
 `)
+	} else if d.dbType == DBTypeSQLite {
+		//Runs on every start, so it should not fail if tables already exist
+		_, err = tx.Exec(`
+CREATE TABLE IF NOT EXISTS hosts
+(
+  id INTEGER PRIMARY KEY,
+  host TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS checks
+(
+  host INTEGER NOT NULL REFERENCES hosts (id) ON DELETE CASCADE,
+  check_time TIMESTAMP NOT NULL,
+  rtt INTEGER NOT NULL,
+  up BOOLEAN NOT NULL,
+  PRIMARY KEY (host, check_time)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS notifications_params
+(
+  host INTEGER PRIMARY KEY REFERENCES hosts (id) ON DELETE CASCADE,
+  change_threshold INTEGER NOT NULL,
+  action TEXT NOT NULL
+);
+`)
+	}
 
 	if err != nil {
 		e := tx.Rollback()
@@ -114,15 +204,15 @@ CREATE INDEX notifications_params_host_idx
 	return nil
 }
 
-func (d *MonDBPQ) GetHostsList() (hosts []string, err error) {
+func (d *MonDBSQL) GetHostsList() (hosts []string, err error) {
 	return GetHostsListCommon(d.db)
 }
 
-func (d *MonDBPQ) AddHost(newHost string) error {
+func (d *MonDBSQL) AddHost(newHost string) error {
 	return AddHostCommon(d.db, newHost)
 }
 
-func (d *MonDBPQ) DeleteHost(newHost string) error {
+func (d *MonDBSQL) DeleteHost(newHost string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
@@ -229,11 +319,11 @@ func (d *MonDBPQ) DeleteHost(newHost string) error {
 	return nil
 }
 
-func (d *MonDBPQ) CheckHostExists(newHost string) error {
+func (d *MonDBSQL) CheckHostExists(newHost string) error {
 	return CheckHostExistsCommon(d.db, newHost)
 }
 
-func (d *MonDBPQ) SaveCheck(host string, checkTime time.Time, rtt int64, up bool) error {
+func (d *MonDBSQL) SaveCheck(host string, checkTime time.Time, rtt int64, up bool) error {
 	var err error
 
 	var tx *sql.Tx
@@ -252,7 +342,7 @@ func (d *MonDBPQ) SaveCheck(host string, checkTime time.Time, rtt int64, up bool
 		return err
 	}
 
-	_, err = stmt.Exec(host, checkTime, rtt, up)
+	_, err = stmt.Exec(host, checkTime.UTC(), rtt, up)
 	if err != nil {
 		stmt.Close()
 		e := tx.Rollback()
@@ -278,7 +368,7 @@ func (d *MonDBPQ) SaveCheck(host string, checkTime time.Time, rtt int64, up bool
 	return nil
 }
 
-func (d *MonDBPQ) GetChecksData(chkReq ChecksRequest) (cData []ChecksData, err error) {
+func (d *MonDBSQL) GetChecksData(chkReq ChecksRequest) (cData []ChecksData, err error) {
 	cData = make([]ChecksData, 0)
 	var stmt *sql.Stmt
 	stmt, err = d.db.Prepare("SELECT check_time, rtt, up FROM checks WHERE host IN (SELECT id FROM hosts WHERE host = $1 LIMIT 1) AND check_time >= $2 AND check_time <= $3;")
@@ -288,7 +378,7 @@ func (d *MonDBPQ) GetChecksData(chkReq ChecksRequest) (cData []ChecksData, err e
 	defer stmt.Close()
 
 	var rows *sql.Rows
-	rows, err = stmt.Query(chkReq.Host, chkReq.Start, chkReq.End)
+	rows, err = stmt.Query(chkReq.Host, chkReq.Start.UTC(), chkReq.End.UTC())
 	if err != nil {
 		return cData, err
 	}
@@ -309,7 +399,7 @@ func (d *MonDBPQ) GetChecksData(chkReq ChecksRequest) (cData []ChecksData, err e
 	return cData, nil
 }
 
-func (d *MonDBPQ) GetLastCheckData(host string) (cData ChecksData, err error) {
+func (d *MonDBSQL) GetLastCheckData(host string) (cData ChecksData, err error) {
 	var stmt *sql.Stmt
 	stmt, err = d.db.Prepare("SELECT check_time, rtt, up FROM checks WHERE host IN (SELECT id FROM hosts WHERE host = $1 LIMIT 1) ORDER BY check_time DESC LIMIT 1;")
 	if err != nil {
@@ -325,11 +415,16 @@ func (d *MonDBPQ) GetLastCheckData(host string) (cData ChecksData, err error) {
 	return cData, nil
 }
 
-func (d *MonDBPQ) DeleteOldChecks(beforeTime time.Time) error {
-	return DeleteOldChecksCommon(d.db, beforeTime)
+func (d *MonDBSQL) DeleteOldChecks(beforeTime time.Time) error {
+	query := "DELETE FROM checks WHERE check_time < $1;"
+	if d.dbType == DBTypeSQLite {
+		//Same result, but allows SQLite to use (host, check_time) primary key instead of reading the whole table
+		query = "DELETE FROM checks WHERE host IN (SELECT id FROM hosts) AND check_time < $1;"
+	}
+	return DeleteOldChecksCommon(d.db, query, beforeTime)
 }
 
-func (d *MonDBPQ) AddHostStateChangeParams(newHost string, newThreshold int64, newAction string) error {
+func (d *MonDBSQL) AddHostStateChangeParams(newHost string, newThreshold int64, newAction string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
@@ -405,7 +500,7 @@ func (d *MonDBPQ) AddHostStateChangeParams(newHost string, newThreshold int64, n
 	return nil
 }
 
-func (d *MonDBPQ) GetHostStateChangeParams(host string) (p StateChangeParams, err error) {
+func (d *MonDBSQL) GetHostStateChangeParams(host string) (p StateChangeParams, err error) {
 	var stmt *sql.Stmt
 	stmt, err = d.db.Prepare("SELECT change_threshold, action FROM notifications_params WHERE host IN (SELECT id FROM hosts WHERE host = $1 LIMIT 1);")
 	if err != nil {
@@ -425,7 +520,7 @@ func (d *MonDBPQ) GetHostStateChangeParams(host string) (p StateChangeParams, er
 	return p, nil
 }
 
-func (d *MonDBPQ) GetHostStateChangeParamsList() (p []StateChangeParams, err error) {
+func (d *MonDBSQL) GetHostStateChangeParamsList() (p []StateChangeParams, err error) {
 	p = make([]StateChangeParams, 0)
 	var stmt *sql.Stmt
 	stmt, err = d.db.Prepare("SELECT hosts.host, notifications_params.change_threshold, notifications_params.action FROM hosts, notifications_params WHERE hosts.id = notifications_params.host;")
@@ -454,7 +549,7 @@ func (d *MonDBPQ) GetHostStateChangeParamsList() (p []StateChangeParams, err err
 	return p, nil
 }
 
-func (d *MonDBPQ) DeleteHostStateChangeParams(newHost string) error {
+func (d *MonDBSQL) DeleteHostStateChangeParams(newHost string) error {
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err

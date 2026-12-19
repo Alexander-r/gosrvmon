@@ -57,12 +57,12 @@ func (d *MonDBQL) Init() error {
 	}
 
 	_, err = tx.Exec(`
-CREATE TABLE hosts
+CREATE TABLE IF NOT EXISTS hosts
 (
   host string NOT NULL
 );
 
-CREATE TABLE checks
+CREATE TABLE IF NOT EXISTS checks
 (
   host int64 NOT NULL,
   check_time time NOT NULL,
@@ -70,9 +70,9 @@ CREATE TABLE checks
   up bool NOT NULL
 );
 
-CREATE INDEX checks_idx ON checks (host);
+CREATE INDEX IF NOT EXISTS checks_idx ON checks (host);
 
-CREATE TABLE notifications_params
+CREATE TABLE IF NOT EXISTS notifications_params
 (
   host int64 NOT NULL,
   change_threshold int64 NOT NULL,
@@ -308,7 +308,7 @@ func (d *MonDBQL) GetLastCheckData(host string) (cData ChecksData, err error) {
 }
 
 func (d *MonDBQL) DeleteOldChecks(beforeTime time.Time) error {
-	return DeleteOldChecksCommon(d.db, beforeTime)
+	return DeleteOldChecksCommon(d.db, "DELETE FROM checks WHERE check_time < $1;", beforeTime)
 }
 
 func (d *MonDBQL) AddHostStateChangeParams(newHost string, newThreshold int64, newAction string) error {
