@@ -97,6 +97,20 @@ func ChecksTemplateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const maxChartYears = 5
+
+// limitChartRange limits the number of steps on the chart, as dates in the request can be anything.
+func limitChartRange(chkReq ChecksRequest, now time.Time) ChecksRequest {
+	if chkReq.End.After(now) && chkReq.Start.Before(now) {
+		chkReq.End = now
+	}
+	minStart := chkReq.End.AddDate(-maxChartYears, 0, 0)
+	if chkReq.Start.Before(minStart) {
+		chkReq.Start = minStart
+	}
+	return chkReq
+}
+
 const ChecksChartEndpoint string = "/web/checks/svg"
 
 func checksChart(w http.ResponseWriter, r *http.Request) {
@@ -106,6 +120,7 @@ func checksChart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	chkReq = limitChartRange(chkReq, time.Now().UTC())
 
 	var data []ChecksData
 	data, err = MonData.GetChecksData(chkReq)
@@ -117,12 +132,8 @@ func checksChart(w http.ResponseWriter, r *http.Request) {
 	//RemoteChecks
 	dt := time.Duration(Config.Checks.Interval) * time.Second
 	dataM := make(map[time.Time]ChecksData)
-	var maxRtt int64 = 0
 	for _, d := range data {
 		dataM[d.Timestamp.Truncate(dt).UTC()] = d
-		if d.Rtt > maxRtt {
-			maxRtt = d.Rtt
-		}
 	}
 
 	if Config.Checks.UseRemoteChecks {
@@ -142,14 +153,8 @@ func checksChart(w http.ResponseWriter, r *http.Request) {
 					if dr.Up {
 						if !dl.Up {
 							dataM[ts] = dr
-							if dr.Rtt > maxRtt {
-								maxRtt = dr.Rtt
-							}
 						} else if dr.Rtt < dl.Rtt {
 							dataM[ts] = dr
-							if dr.Rtt > maxRtt {
-								maxRtt = dr.Rtt
-							}
 						}
 					}
 				} else {
@@ -159,6 +164,14 @@ func checksChart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	//RemoteChecks end
+
+	//If the host is down then rtt is a timeout and is not displayed
+	var maxRtt int64 = 0
+	for _, d := range dataM {
+		if d.Up && d.Rtt > maxRtt {
+			maxRtt = d.Rtt
+		}
+	}
 
 	var chartMaxRtt int64 = Config.Chart.MaxRttScale
 

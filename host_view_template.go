@@ -48,7 +48,7 @@ const hostViewTemplateDoc string = `<!DOCTYPE html>
 		var chartHost = document.getElementById("host").value;
 		var chartStart = document.getElementById("datetimestart").value;
 		var chartEnd = document.getElementById("datetimeend").value;
-		document.getElementById('chart').innerHTML = "<img alt=\"Chart\" src=\"` + ChecksChartEndpoint + `?host=" + chartHost + "&start=" + chartStart + "&end=" + chartEnd + "\">";
+		document.getElementById('chart').innerHTML = "<img alt=\"Chart\" src=\"` + ChecksChartEndpoint + `?host=" + encodeURIComponent(chartHost) + "&start=" + encodeURIComponent(chartStart) + "&end=" + encodeURIComponent(chartEnd) + "\">";
 	}
 	function showPrev() {
 		var chartStart = parseInt(document.getElementById("datetimestart").value);

@@ -312,7 +312,13 @@ func (d *MonDBQL) DeleteOldChecks(beforeTime time.Time) error {
 }
 
 func (d *MonDBQL) AddHostStateChangeParams(newHost string, newThreshold int64, newAction string) error {
-	tx, err := d.db.Begin()
+	err := d.CheckHostExists(newHost)
+	if err != nil {
+		return err
+	}
+
+	var tx *sql.Tx
+	tx, err = d.db.Begin()
 	if err != nil {
 		return err
 	}

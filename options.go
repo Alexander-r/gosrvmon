@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -14,6 +15,7 @@ type Configuration struct {
 		User     string
 		Password string
 		Database string
+		SSLMode  string
 	}
 	Listen struct {
 		Address      string
@@ -72,6 +74,18 @@ func loadConfiguration() error {
 		}
 	}
 
+	for name, value := range map[string]int64{
+		"Listen.ReadTimeout":  Config.Listen.ReadTimeout,
+		"Listen.WriteTimeout": Config.Listen.WriteTimeout,
+		"Checks.Timeout":      Config.Checks.Timeout,
+		"Checks.Interval":     Config.Checks.Interval,
+		"Checks.Retention":    Config.Checks.Retention,
+	} {
+		if value < 0 {
+			return fmt.Errorf("%s in configuration should not be negative: %d", name, value)
+		}
+	}
+
 	if Config.Listen.Port == "" {
 		Config.Listen.Port = "8000"
 	}
@@ -108,6 +122,9 @@ func loadConfiguration() error {
 	//Without database path data is stored in memory. Only SQLite and ql support this.
 	if Config.DB.Database == "" && Config.DB.Type != "ql" {
 		Config.DB.Type = "sqlite"
+	}
+	if Config.DB.SSLMode == "" {
+		Config.DB.SSLMode = "disable"
 	}
 	if Config.Chart.TimeZone == "" {
 		Config.Chart.TimeZone = "UTC"

@@ -22,10 +22,18 @@ type StateChangeData struct {
 var CheckStates map[string]StateChangeData = make(map[string]StateChangeData)
 var CheckStatesMux sync.RWMutex
 
+func forgetCheckState(host string) {
+	CheckStatesMux.Lock()
+	delete(CheckStates, host)
+	CheckStatesMux.Unlock()
+}
+
 func checkStateChange(host string, rtt int64, checkTime time.Time, up bool) {
 	checkParams, err := MonData.GetHostStateChangeParams(host)
 	if err != nil {
-		if !errors.Is(err, ErrNoHostInDB) {
+		if errors.Is(err, ErrNoHostInDB) {
+			forgetCheckState(host)
+		} else {
 			log.Printf("[ERROR] %v", err)
 		}
 		return

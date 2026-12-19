@@ -5,8 +5,8 @@ import (
 	"errors"
 	"flag"
 	"log"
-	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -17,6 +17,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	//Docker image has no time zone data
+	_ "time/tzdata"
 )
 
 var MonData MonDB
@@ -42,7 +45,7 @@ var wg sync.WaitGroup
 var doProcess atomic.Bool
 var serverFailed atomic.Bool
 
-var hostnameRegex = regexp.MustCompile(`^[[:alnum:]][[:alnum:]\-]{0,61}[[:alnum:]]|[[:alpha:]]$`)
+var hostnameRegex = regexp.MustCompile(`^([[:alnum:]_]([[:alnum:]_\-]{0,61}[[:alnum:]_])?\.)*[[:alnum:]_]([[:alnum:]_\-]{0,61}[[:alnum:]_])?\.?$`)
 
 var ChecksTZ *time.Location
 
@@ -50,13 +53,9 @@ func isHostOrIP(host string) bool {
 	if len(host) > 256 {
 		return false
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		if !hostnameRegex.MatchString(host) {
-			return false
-		}
-	}
-	return true
+	//IPv6 address can have a zone
+	_, err := netip.ParseAddr(host)
+	return err == nil || hostnameRegex.MatchString(host)
 }
 
 func getCheckType(host string) CheckType {
@@ -64,8 +63,8 @@ func getCheckType(host string) CheckType {
 		return checkInvalid
 	}
 	if strings.HasPrefix(host, "http://") || strings.HasPrefix(host, "https://") {
-		_, err := url.ParseRequestURI(host)
-		if err != nil {
+		u, err := url.ParseRequestURI(host)
+		if err != nil || u.Host == "" {
 			return checkInvalid
 		} else {
 			return checkHttp
@@ -80,7 +79,7 @@ func getCheckType(host string) CheckType {
 	if len(h) == 2 {
 		if isHostOrIP(h[0]) {
 			if i, err := strconv.ParseInt(h[1], 10, 32); err == nil {
-				if i > 0 && i <= 65536 {
+				if i > 0 && i <= 65535 {
 					return checkTcp
 				}
 			}
@@ -94,6 +93,8 @@ func getCheckType(host string) CheckType {
 }
 
 func doCheck(host string, checkTime time.Time) {
+	defer wg.Done()
+
 	var rtt int64
 	var up bool
 	var err error
@@ -112,15 +113,18 @@ func doCheck(host string, checkTime time.Time) {
 		return
 	}
 
+	if ctx.Err() != nil {
+		//Check was interrupted by shutdown, so the result is not valid
+		return
+	}
 	if err != nil {
 		up = false
 	}
-	go checkStateChange(host, rtt, checkTime, up)
+	wg.Go(func() { checkStateChange(host, rtt, checkTime, up) })
 	err = MonData.SaveCheck(host, checkTime, rtt, up)
 	if err != nil {
 		log.Printf("[ERROR] %v", err)
 	}
-	wg.Done()
 }
 
 func checkTick(t time.Time) {
@@ -173,6 +177,31 @@ func Wait(duration time.Duration) {
 	case <-time.After(duration):
 		return
 	}
+}
+
+// nextTick returns the time of the next check. If the clock was adjusted then it can be the same as the last one.
+func nextTick(now time.Time, last time.Time, interval time.Duration) time.Time {
+	next := now.Truncate(interval).Add(interval)
+	if next.Equal(last) {
+		next = next.Add(interval)
+	}
+	return next
+}
+
+// Time for running checks and notifications to finish on shutdown
+const shutdownTimeout = 5 * time.Second
+
+func waitForChecks() {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(shutdownTimeout):
+	}
+	ctxCancel()
 }
 
 func main() {
@@ -286,10 +315,10 @@ func run() int {
 			if !errors.Is(e, http.ErrServerClosed) {
 				log.Printf("[ERROR] %v", e)
 				serverFailed.Store(true)
+				doProcess.Store(false)
+				//Do not wait for the next check to exit
+				ctxCancel()
 			}
-			doProcess.Store(false)
-			//Do not wait for the next check to exit
-			ctxCancel()
 		}
 	}()
 
@@ -297,34 +326,38 @@ func run() int {
 	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		<-signalChannel
+		//The second signal stops the program immediately
+		signal.Stop(signalChannel)
 		doProcess.Store(false)
 		close(shutdownChan)
-		ctxCancel()
-		wg.Wait()
-		e := server.Close()
-		if e != nil {
-			log.Printf("[ERROR] %v", e)
-		}
 	}()
 
 	dt := time.Duration(Config.Checks.Interval) * time.Second
 	retentiont := time.Duration(-Config.Checks.Retention) * time.Second
+	var lastTick time.Time
 	for doProcess.Load() {
 		t := time.Now()
 		if Config.Checks.Retention != 0 {
-			go func() {
+			wg.Go(func() {
 				e := MonData.DeleteOldChecks(t.Truncate(dt).Add(retentiont))
 				if e != nil {
 					log.Printf("[ERROR] %v", e)
 				}
-			}()
+			})
 		}
-		n := t.Truncate(dt).Add(dt)
+		n := nextTick(t, lastTick, dt)
+		lastTick = n
 		d := n.Sub(t)
 		Wait(d)
 		if Config.Checks.PerformChecks {
-			go checkTick(n.UTC())
+			wg.Go(func() { checkTick(n.UTC()) })
 		}
+	}
+
+	waitForChecks()
+	err = server.Close()
+	if err != nil {
+		log.Printf("[ERROR] %v", err)
 	}
 
 	if serverFailed.Load() {

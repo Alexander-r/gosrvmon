@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -15,11 +16,17 @@ import (
 const protocolICMP = 1
 const protocolIPv6ICMP = 58
 
+// Every request has its own ID and sequence number to find the reply to it
+var pingCounter atomic.Uint32
+
 func ipv4Payload(b []byte) []byte {
 	if len(b) < ipv4.HeaderLen {
 		return b
 	}
 	hdrlen := int(b[0]&0x0f) << 2
+	if len(b) < hdrlen {
+		return b
+	}
 	return b[hdrlen:]
 }
 
@@ -52,15 +59,13 @@ func Ping(host string, isV4 bool) (rtt int64, up bool, err error) {
 	}
 	defer c.Close()
 
-	xid := os.Getpid() & 0xffff
-	xid = 0
-	xseq := 0
+	counter := pingCounter.Add(1)
+	xid := int(counter >> 16)
+	xseq := int(counter & 0xffff)
 	start := time.Now()
-	sec := int64(start.Unix())
-	usec := int64((start.UnixNano() / 1000 % 1000))
-	xdata := I64ToB(sec)
-	xdata = append(xdata, I64ToB(usec)...)
-	//xdata = []byte("ping")
+	//Other programs can use the same ID and sequence number
+	xdata := I64ToB(start.UnixNano())
+	xdata = append(xdata, I64ToB(int64(os.Getpid()))...)
 
 	var rq []byte
 	if isV4 {
@@ -91,30 +96,20 @@ func Ping(host string, isV4 bool) (rtt int64, up bool, err error) {
 		return -1, false, err
 	}
 
-	rsp := make([]byte, 65535)
-	var n int
-	n, err = c.Read(rsp)
-	rtt = int64(time.Since(start))
-	if err != nil {
-		switch err := err.(type) {
-		case *net.OpError:
-			if err.Timeout() {
-				return rtt, false, nil
-			}
-			if sysErr, ok := err.Err.(*os.SyscallError); ok {
-				if errno, ok := sysErr.Err.(syscall.Errno); ok {
-					if errno == syscall.ECONNABORTED || errno == syscall.ECONNRESET || errno == syscall.ECONNREFUSED || errno == syscall.ENETUNREACH || errno == syscall.EHOSTUNREACH || errno == syscall.EHOSTDOWN ||
-						errno == syscall.Errno(10053) || errno == syscall.Errno(10054) || errno == syscall.Errno(10061) || errno == syscall.Errno(10060) {
-						return rtt, false, nil
-					}
+	buf := make([]byte, 65535)
+	//Socket receives all ICMP packets from this host, including replies to other requests.
+	//Skip them until there is a reply to this one or the deadline set above is reached.
+	for {
+		var n int
+		n, err = c.Read(buf)
+		rtt = int64(time.Since(start))
+		if err != nil {
+			switch err := err.(type) {
+			case *net.OpError:
+				if err.Timeout() {
+					return rtt, false, nil
 				}
-			}
-		case *url.Error:
-			if err, ok := err.Err.(net.Error); ok && err.Timeout() {
-				return rtt, false, nil
-			}
-			if opErr, ok := err.Err.(*net.OpError); ok {
-				if sysErr, ok := opErr.Err.(*os.SyscallError); ok {
+				if sysErr, ok := err.Err.(*os.SyscallError); ok {
 					if errno, ok := sysErr.Err.(syscall.Errno); ok {
 						if errno == syscall.ECONNABORTED || errno == syscall.ECONNRESET || errno == syscall.ECONNREFUSED || errno == syscall.ENETUNREACH || errno == syscall.EHOSTUNREACH || errno == syscall.EHOSTDOWN ||
 							errno == syscall.Errno(10053) || errno == syscall.Errno(10054) || errno == syscall.Errno(10061) || errno == syscall.Errno(10060) {
@@ -122,60 +117,49 @@ func Ping(host string, isV4 bool) (rtt int64, up bool, err error) {
 						}
 					}
 				}
+			case *url.Error:
+				if err, ok := err.Err.(net.Error); ok && err.Timeout() {
+					return rtt, false, nil
+				}
+				if opErr, ok := err.Err.(*net.OpError); ok {
+					if sysErr, ok := opErr.Err.(*os.SyscallError); ok {
+						if errno, ok := sysErr.Err.(syscall.Errno); ok {
+							if errno == syscall.ECONNABORTED || errno == syscall.ECONNRESET || errno == syscall.ECONNREFUSED || errno == syscall.ENETUNREACH || errno == syscall.EHOSTUNREACH || errno == syscall.EHOSTDOWN ||
+								errno == syscall.Errno(10053) || errno == syscall.Errno(10054) || errno == syscall.Errno(10061) || errno == syscall.Errno(10060) {
+								return rtt, false, nil
+							}
+						}
+					}
+				}
+			case net.Error:
+				if err.Timeout() {
+					return rtt, false, nil
+				}
 			}
-		case net.Error:
-			if err.Timeout() {
-				return rtt, false, nil
-			}
+			return rtt, false, err
 		}
-		return rtt, false, err
-	} else {
-		rsp = rsp[:n]
-	}
 
-	if isV4 {
-		rsp = ipv4Payload(rsp)
+		if isPingReply(buf[:n], isV4, xid, xseq, xdata) {
+			return rtt, true, nil
+		}
 	}
+}
 
+func isPingReply(rsp []byte, isV4 bool, xid int, xseq int, xdata []byte) bool {
 	var m *icmp.Message
+	var err error
 	if isV4 {
-		if m, err = icmp.ParseMessage(protocolICMP, rsp); err != nil {
-			return rtt, false, err
+		m, err = icmp.ParseMessage(protocolICMP, ipv4Payload(rsp))
+		if err != nil || m.Type != ipv4.ICMPTypeEchoReply {
+			return false
 		}
 	} else {
-		if m, err = icmp.ParseMessage(protocolIPv6ICMP, rsp); err != nil {
-			return rtt, false, err
+		m, err = icmp.ParseMessage(protocolIPv6ICMP, rsp)
+		if err != nil || m.Type != ipv6.ICMPTypeEchoReply {
+			return false
 		}
 	}
 
-	//invalid reply type check
-	if isV4 {
-		if m.Type != ipv4.ICMPTypeEchoReply {
-			return rtt, false, nil
-		}
-	} else {
-		if m.Type != ipv6.ICMPTypeEchoReply {
-			return rtt, false, nil
-		}
-	}
-
-	switch p := m.Body.(type) {
-	case *icmp.Echo:
-		if p.ID != xid {
-			//invalid reply indentifier
-			return rtt, false, nil
-		}
-		if p.Seq != xseq {
-			//invalid reply sequence
-			return rtt, false, nil
-		}
-		if !bytes.Equal(p.Data, xdata) {
-			//invalid reply payload
-			return rtt, false, nil
-		}
-		return rtt, true, nil
-	default:
-		//invalid reply
-		return rtt, false, nil
-	}
+	p, ok := m.Body.(*icmp.Echo)
+	return ok && p.ID == xid && p.Seq == xseq && bytes.Equal(p.Data, xdata)
 }

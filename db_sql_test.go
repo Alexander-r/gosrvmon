@@ -48,6 +48,9 @@ func TestPostgres(t *testing.T) {
 	var cfg Configuration
 	noError(t, json.Unmarshal([]byte(env), &cfg.DB))
 	cfg.DB.Type = "postgres"
+	if cfg.DB.SSLMode == "" {
+		cfg.DB.SSLMode = "disable"
+	}
 
 	admin := &MonDBSQL{}
 	noError(t, admin.Open(cfg))
@@ -129,9 +132,12 @@ func testMonDBSQL(t *testing.T, open func(t *testing.T) *MonDBSQL) {
 			[]time.Time{minute(1), minute(2), minute(3)})
 		equal(t, len(checkTimes(t, d, all)), 5)
 
-		if err := d.SaveCheck(host, minute(0), 1, true); err == nil {
-			t.Error("two checks were saved for the same time")
-		}
+		// The same time again replaces the check
+		noError(t, d.SaveCheck(host, minute(4), 1, false))
+		last, err = d.GetLastCheckData(host)
+		noError(t, err)
+		equal(t, last, ChecksData{Timestamp: minute(4), Rtt: 1, Up: false})
+		equal(t, len(checkTimes(t, d, all)), 5)
 	})
 
 	t.Run("NoChecks", func(t *testing.T) {
@@ -176,6 +182,10 @@ func testMonDBSQL(t *testing.T, open func(t *testing.T) *MonDBSQL) {
 		list, err := d.GetHostStateChangeParamsList()
 		noError(t, err)
 		equal(t, list, []StateChangeParams{want})
+
+		if err := d.AddHostStateChangeParams("missing", 1, "x"); !errors.Is(err, ErrNoHostInDB) {
+			t.Errorf("got %v, want ErrNoHostInDB", err)
+		}
 
 		noError(t, d.DeleteHostStateChangeParams(host))
 		list, err = d.GetHostStateChangeParamsList()
@@ -286,6 +296,22 @@ func TestPostgresConnStr(t *testing.T) {
 		equal(t, []string{c.Host, fmt.Sprint(c.Port), c.User, c.Password, c.Database},
 			[]string{"db.example.org", "5433", "some user", password, "mon"})
 		equal(t, c.RuntimeParams, map[string]string{"application_name": "gosrvmon", "TimeZone": "utc"})
+	}
+
+	for mode, encrypted := range map[string]bool{"disable": false, "require": true, "verify-ca": true, "verify-full": true} {
+		var cfg Configuration
+		cfg.DB.Host = "db.example.org"
+		cfg.DB.SSLMode = mode
+		c, err := pgx.ParseConfig(postgresConnStr(cfg))
+		noError(t, err)
+		equal(t, c.TLSConfig != nil, encrypted)
+		equal(t, len(c.Fallbacks), 0)
+	}
+	var wrong Configuration
+	wrong.DB.Host = "db.example.org"
+	wrong.DB.SSLMode = "wrong"
+	if _, err := pgx.ParseConfig(postgresConnStr(wrong)); err == nil {
+		t.Error("wrong SSLMode was accepted")
 	}
 
 	// Empty value should not take the next parameter as its value

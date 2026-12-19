@@ -85,6 +85,13 @@ For HTTP checks host is considered available only if 2XX or 3XX response code wa
  * `User` - user name for PostgreSQL connection.
  * `Password` - password for PostgreSQL connection.
  * `Database` - database name for PostgreSQL connection or path to database file for SQLite, Bolt or ql embedded database. If left blank `""` then in-memory database will be used. It is SQLite for any `Type` except `"ql"`.
+ * `SSLMode` - encryption of PostgreSQL connection. Default value is `"disable"`.
+   * `"disable"` - the connection is not encrypted. Should only be used if PostgreSQL is on the same machine or in a trusted network.
+   * `"require"` - the connection is encrypted, but the server certificate is not checked.
+   * `"verify-ca"` - also checks that the server certificate is signed by a trusted authority.
+   * `"verify-full"` - also checks that the certificate was issued for this `Host`. Recommended if PostgreSQL is accessed over a network.
+
+   System certificates are used to check the server. Another certificate file can be set in `PGSSLROOTCERT` environment variable.
  
 ### Listen
  * `Address` - address on which the embedded web server should listen. Can be left blank `""` for listening an all available interfaces.
@@ -160,7 +167,7 @@ Gosrvmon can export hosts list and notification parameters as a json file. You c
 curl http://127.0.0.1:8000/api/backup --output backup.json
 ```
 
-You can restore the backup by sending this file using POST request to this endpoint:
+You can restore the backup by sending this file using POST request to this endpoint. Existing hosts are kept and checks for the same time are replaced:
 
 ```
 curl -H 'Content-Type: application/json' -X POST http://127.0.0.1:8000/api/backup -d @backup.json
@@ -209,7 +216,7 @@ docker run -d -v /opt/gosrvmon/:/opt/gosrvmon/ -p 8000:8000 sonnix1/gosrvmon -co
 
 Don't forget to provide a valid volume with configuration file and optionally database file if embedded database is used.
 
-Container has default configuration file located at `/config.json`. It can be used for testing using in-memory database. This does not require additional initialization or setup but the data will reset on container restart. To use this configuration file run:
+Container has default configuration file located at `/config.json`. It can be used for testing. Data is stored in a Bolt database inside the container. This does not require additional initialization or setup but the data will be lost when the container is removed. To use this configuration file run:
 
 ```
 docker run -d -p 8000:8000 sonnix1/gosrvmon -config /config.json

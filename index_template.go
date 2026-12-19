@@ -34,6 +34,9 @@ const indexTemplateDoc string = `<!DOCTYPE html>
 {{end}}
  rtt: {{.Rtt}}
 </p>
+{{if .Error}}
+<p>Error: {{.Error}}</p>
+{{end}}
 {{end}}
 
 <h2>Web Endpoints</h2>
@@ -71,6 +74,7 @@ type IndexPageData struct {
 	Check             bool
 	Up                bool
 	Rtt               time.Duration
+	Error             string
 }
 
 var indexTemplate = template.Must(template.New("Index Template").Parse(indexTemplateDoc))
@@ -81,12 +85,15 @@ func IndexTemplateHandler(w http.ResponseWriter, r *http.Request) {
 	var sCheck = false
 	var err error
 	var chkHost string
+	var checkError string
 	if Config.Checks.AllowSingleChecks {
 		chkHost = r.URL.Query().Get("host")
 		if len(chkHost) > 0 {
+			sCheck = true
 			up, rtt, err = doSingleCheck(chkHost)
-			if err == nil {
-				sCheck = true
+			if err != nil {
+				up = false
+				checkError = err.Error()
 			}
 		}
 	}
@@ -96,6 +103,7 @@ func IndexTemplateHandler(w http.ResponseWriter, r *http.Request) {
 		Check:             sCheck,
 		Up:                up,
 		Rtt:               rtt,
+		Error:             checkError,
 	}
 
 	err = indexTemplate.Execute(w, data)

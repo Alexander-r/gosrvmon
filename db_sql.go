@@ -58,7 +58,8 @@ func postgresConnStr(cfg Configuration) string {
 	add("dbname", cfg.DB.Database)
 	add("user", cfg.DB.User)
 	add("password", cfg.DB.Password)
-	connStr.WriteString("application_name=gosrvmon sslmode=disable TimeZone=utc connect_timeout=120")
+	add("sslmode", cfg.DB.SSLMode)
+	connStr.WriteString("application_name=gosrvmon TimeZone=utc connect_timeout=120")
 
 	return connStr.String()
 }
@@ -332,8 +333,9 @@ func (d *MonDBSQL) SaveCheck(host string, checkTime time.Time, rtt int64, up boo
 		return err
 	}
 
+	//Backup can be restored over existing checks
 	var stmt *sql.Stmt
-	stmt, err = tx.Prepare("INSERT INTO checks (host, check_time, rtt, up) SELECT id, $2, $3, $4 FROM hosts WHERE host = $1 LIMIT 1;")
+	stmt, err = tx.Prepare("INSERT INTO checks (host, check_time, rtt, up) SELECT id, $2, $3, $4 FROM hosts WHERE host = $1 LIMIT 1 ON CONFLICT (host, check_time) DO UPDATE SET rtt = excluded.rtt, up = excluded.up;")
 	if err != nil {
 		e := tx.Rollback()
 		if e != nil {
@@ -425,7 +427,13 @@ func (d *MonDBSQL) DeleteOldChecks(beforeTime time.Time) error {
 }
 
 func (d *MonDBSQL) AddHostStateChangeParams(newHost string, newThreshold int64, newAction string) error {
-	tx, err := d.db.Begin()
+	err := d.CheckHostExists(newHost)
+	if err != nil {
+		return err
+	}
+
+	var tx *sql.Tx
+	tx, err = d.db.Begin()
 	if err != nil {
 		return err
 	}

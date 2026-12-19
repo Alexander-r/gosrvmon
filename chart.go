@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/xml"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ func getChart(width int64, height int64, maxRtt int64, chkReq ChecksRequest, dat
 <style>
 /* <![CDATA[ */
 text {
-  font-family: 'Roboto Medium',sans-serif";
+  font-family: 'Roboto Medium',sans-serif;
   stroke-width: 0;
   stroke: none;
   fill: rgba(51,51,51,1.0);
@@ -55,7 +56,7 @@ text {
 	chart.WriteString(`px;
 }
 text.stat {
-  font-family: 'Roboto Medium',sans-serif";
+  font-family: 'Roboto Medium',sans-serif;
   stroke-width: 0;
   stroke: none;
   fill: rgba(51,51,51,1.0);
@@ -287,7 +288,7 @@ rect.i {
 	chart.WriteString("\">")
 	if true {
 		chart.WriteString("Host: ")
-		chart.WriteString(chkReq.Host)
+		xml.EscapeText(&chart, []byte(chkReq.Host))
 		chart.WriteString(" ")
 	}
 	chart.WriteString("Up ")

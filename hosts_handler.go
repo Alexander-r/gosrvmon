@@ -28,10 +28,8 @@ func AddHost(newHost string) error {
 	return nil
 }
 
+// DeleteHost does not check if the host is acceptable, so hosts added before the rules were changed can be deleted.
 func DeleteHost(newHost string) error {
-	if getCheckType(newHost) == checkInvalid {
-		return errors.New("Host not acceptable")
-	}
 	var err error
 	err = MonData.CheckHostExists(newHost)
 	if err != nil {
@@ -41,6 +39,7 @@ func DeleteHost(newHost string) error {
 	if err != nil {
 		return err
 	}
+	forgetCheckState(newHost)
 	return nil
 }
 

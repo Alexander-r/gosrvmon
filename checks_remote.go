@@ -9,19 +9,12 @@ import (
 	"time"
 )
 
-func RedirectPolicyFunc(req *http.Request, via []*http.Request) error {
-	if Config.Listen.WebAuth.Enable {
-		req.SetBasicAuth(Config.Listen.WebAuth.User, Config.Listen.WebAuth.Password)
-	}
-	return nil
-}
-
 func GetRemoteChecks(targetUrl string, checksReq ChecksRequest) (cData []ChecksData, err error) {
 	cData = make([]ChecksData, 0)
 	//TODO: separate config
+	//Default redirect policy limits the number of redirects and does not send credentials to other hosts
 	client := &http.Client{
-		Timeout:       time.Duration(Config.Checks.Timeout) * time.Second,
-		CheckRedirect: RedirectPolicyFunc,
+		Timeout: time.Duration(Config.Checks.Timeout) * time.Second,
 	}
 
 	var reqData []byte
@@ -31,6 +24,9 @@ func GetRemoteChecks(targetUrl string, checksReq ChecksRequest) (cData []ChecksD
 	}
 
 	req, err := http.NewRequest("POST", targetUrl, bytes.NewBuffer(reqData))
+	if err != nil {
+		return cData, err
+	}
 	req.Header.Add("Content-Type", "application/json")
 
 	if Config.Listen.WebAuth.Enable {

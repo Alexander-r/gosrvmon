@@ -94,6 +94,10 @@ func GetChecksRequest(w http.ResponseWriter, r *http.Request) (chkReq ChecksRequ
 	}
 
 	err = MonData.CheckHostExists(chkReq.Host)
+	if errors.Is(err, ErrNoHostInDB) {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
